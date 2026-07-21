@@ -19,33 +19,25 @@ function RootComponent() {
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-  // Provider: gemini or ollama
-  const [provider, setProvider] = useState<'gemini' | 'ollama'>(() => {
-    return (localStorage.getItem('ai_provider') as 'gemini' | 'ollama') || 'gemini';
+  // LiveKit Configuration
+  const [livekitUrl, setLivekitUrl] = useState(() => {
+    return localStorage.getItem('livekit_url') || '';
   });
 
-  const [apiKey, setApiKey] = useState(() => {
-    return localStorage.getItem('gemini_api_key') || '';
+  const [livekitToken, setLivekitToken] = useState(() => {
+    return localStorage.getItem('livekit_token') || '';
   });
 
-  // Ollama settings
-  const ollamaUrl = localStorage.getItem('ollama_url') || 'http://localhost:11434';
-  const ollamaModel = localStorage.getItem('ollama_model') || 'llama3';
-
-  // Modal temporary states
-  const [modalProvider, setModalProvider] = useState<'gemini' | 'ollama'>(provider);
-  const [modalKey, setModalKey] = useState(apiKey);
-  const [modalOllamaUrl, setModalOllamaUrl] = useState(ollamaUrl);
-  const [modalOllamaModel, setModalOllamaModel] = useState(ollamaModel);
+  // Modal state
+  const [modalUrl, setModalUrl] = useState(livekitUrl);
+  const [modalToken, setModalToken] = useState(livekitToken);
 
   useEffect(() => {
     if (isSettingsOpen) {
-      setModalProvider(provider);
-      setModalKey(apiKey);
-      setModalOllamaUrl(ollamaUrl);
-      setModalOllamaModel(ollamaModel);
+      setModalUrl(livekitUrl);
+      setModalToken(livekitToken);
     }
-  }, [isSettingsOpen, provider, apiKey, ollamaUrl, ollamaModel]);
+  }, [isSettingsOpen, livekitUrl, livekitToken]);
 
   return (
     <div style={{ width: '100vw', height: '100vh', display: 'flex', overflow: 'hidden', position: 'relative' }}>
@@ -69,7 +61,7 @@ function RootComponent() {
           >
             <div>
               <div style={{ fontSize: 9.5, color: 'var(--ink-dim)', letterSpacing: 2.5, textTransform: 'uppercase' }}>
-                ANTI-GRAVITY OS · JARVIS INTERFACE
+                ANTI-GRAVITY OS · LIVEKIT INTERFACE
               </div>
               <div style={{ fontSize: 13, color: '#ffffff', fontWeight: 600, marginTop: 1, letterSpacing: 0.5 }}>
                 ANJALII PATHTHII
@@ -82,7 +74,7 @@ function RootComponent() {
                 onClick={() => setIsSettingsOpen(true)}
                 className="ag-nav-btn"
                 style={{ width: 34, height: 34, borderRadius: 10 }}
-                title="AI Settings"
+                title="LiveKit Settings"
               >
                 <Settings size={16} />
               </button>
@@ -95,60 +87,35 @@ function RootComponent() {
         </div>
       </VoiceContext.Provider>
 
-      {/* Settings Modal */}
+      {/* LiveKit Settings Modal */}
       {isSettingsOpen && (
         <div className="settings-modal-backdrop" onClick={() => setIsSettingsOpen(false)}>
           <div className="settings-modal-content" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-display" style={{ fontSize: '18px', fontWeight: 600, color: '#ffffff' }}>
-              AI Configuration
+              LiveKit Voice Configuration
             </h3>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>AI Provider</label>
-              <select
+              <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>LiveKit Server URL</label>
+              <input
+                type="text"
                 className="settings-input"
-                style={{ cursor: 'pointer' }}
-                value={modalProvider}
-                onChange={(e) => setModalProvider(e.target.value as 'gemini' | 'ollama')}
-              >
-                <option value="gemini">Google Gemini</option>
-                <option value="ollama">Ollama (Local / Llama)</option>
-              </select>
+                placeholder="wss://your-project.livekit.cloud"
+                value={modalUrl}
+                onChange={(e) => setModalUrl(e.target.value)}
+              />
             </div>
 
-            {modalProvider === 'gemini' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>Gemini API Key</label>
-                <input
-                  type="password"
-                  className="settings-input"
-                  placeholder="AIzaSy..."
-                  value={modalKey}
-                  onChange={(e) => setModalKey(e.target.value)}
-                />
-              </div>
-            ) : (
-              <>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>Ollama Base URL</label>
-                  <input
-                    type="text"
-                    className="settings-input"
-                    value={modalOllamaUrl}
-                    onChange={(e) => setModalOllamaUrl(e.target.value)}
-                  />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>Ollama Model</label>
-                  <input
-                    type="text"
-                    className="settings-input"
-                    value={modalOllamaModel}
-                    onChange={(e) => setModalOllamaModel(e.target.value)}
-                  />
-                </div>
-              </>
-            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <label style={{ fontSize: '12px', color: 'var(--ink-dim)' }}>LiveKit Access Token</label>
+              <textarea
+                className="settings-input"
+                placeholder="Paste LiveKit Token JWT..."
+                style={{ height: '80px', resize: 'vertical', fontFamily: 'monospace', fontSize: '11px' }}
+                value={modalToken}
+                onChange={(e) => setModalToken(e.target.value)}
+              />
+            </div>
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '10px' }}>
               <button className="settings-btn" onClick={() => setIsSettingsOpen(false)}>
@@ -157,16 +124,12 @@ function RootComponent() {
               <button
                 className="settings-btn primary"
                 onClick={() => {
-                  localStorage.setItem('ai_provider', modalProvider);
-                  if (modalProvider === 'gemini') {
-                    const trimmed = modalKey.trim();
-                    localStorage.setItem('gemini_api_key', trimmed);
-                    setApiKey(trimmed);
-                  } else {
-                    localStorage.setItem('ollama_url', modalOllamaUrl.trim());
-                    localStorage.setItem('ollama_model', modalOllamaModel.trim());
-                  }
-                  setProvider(modalProvider);
+                  const u = modalUrl.trim();
+                  const t = modalToken.trim();
+                  localStorage.setItem('livekit_url', u);
+                  localStorage.setItem('livekit_token', t);
+                  setLivekitUrl(u);
+                  setLivekitToken(t);
                   setIsSettingsOpen(false);
                 }}
               >
