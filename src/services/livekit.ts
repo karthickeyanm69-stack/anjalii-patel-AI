@@ -1,3 +1,4 @@
+import { Room, RoomEvent, Track } from 'livekit-client';
 import type { VoiceState } from '../components/StatusBadge';
 
 export interface LiveKitCallbacks {
@@ -13,35 +14,112 @@ let activeRoom: any = null;
 let audioCtx: AudioContext | null = null;
 let animFrame: number | null = null;
 
+function base64UrlEncode(buffer: ArrayBuffer | Uint8Array | string): string {
+  let bytes: Uint8Array;
+  if (typeof buffer === 'string') {
+    bytes = new TextEncoder().encode(buffer);
+  } else if (buffer instanceof ArrayBuffer) {
+    bytes = new Uint8Array(buffer);
+  } else {
+    bytes = buffer;
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
 /**
- * Connect to a LiveKit Room using Server URL and Access Token
+ * Generate a LiveKit JWT Access Token automatically using Web Crypto API
+ */
+export async function generateLiveKitToken(
+  roomName: string = 'console-room',
+  participantName: string = 'User'
+): Promise<string> {
+  const apiKey =
+    localStorage.getItem('livekit_api_key') ||
+    import.meta.env.VITE_LIVEKIT_API_KEY ||
+    'APIozAD2moSEPzU';
+  const apiSecret =
+    localStorage.getItem('livekit_api_secret') ||
+    import.meta.env.VITE_LIVEKIT_API_SECRET ||
+    'CKUMefXxNECkqDIq3KSBqYYg6DTP19jGAilit8J5Dx5';
+
+  const header = { alg: 'HS256', typ: 'JWT' };
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    exp: now + 24 * 3600,
+    iss: apiKey,
+    sub: `${participantName}_${Math.random().toString(36).substring(2, 7)}`,
+    nbf: now,
+    video: {
+      room: roomName,
+      roomJoin: true,
+      canPublish: true,
+      canSubscribe: true,
+    },
+  };
+
+  const encodedHeader = base64UrlEncode(JSON.stringify(header));
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const dataToSign = `${encodedHeader}.${encodedPayload}`;
+
+  const secretKeyData = new TextEncoder().encode(apiSecret);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    secretKeyData,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(dataToSign)
+  );
+
+  const encodedSignature = base64UrlEncode(signature);
+  return `${dataToSign}.${encodedSignature}`;
+}
+
+/**
+ * Connect to a LiveKit Room using Server URL and Access Token (with auto token generation)
  */
 export async function connectLiveKit(
-  url: string,
-  token: string,
-  callbacks: LiveKitCallbacks
+  url?: string,
+  token?: string,
+  callbacks: LiveKitCallbacks = {}
 ): Promise<boolean> {
-  if (!url || !token) {
-    callbacks.onError?.('Please provide both LiveKit Server URL and Token in ⚙ Settings.');
-    return false;
+  const targetUrl =
+    url?.trim() ||
+    localStorage.getItem('livekit_url') ||
+    import.meta.env.VITE_LIVEKIT_URL ||
+    'wss://anjalii-ai-u4w21vc9.livekit.cloud';
+
+  let targetToken = token?.trim() || localStorage.getItem('livekit_token') || '';
+
+  if (!targetToken) {
+    try {
+      targetToken = await generateLiveKitToken();
+    } catch (err: any) {
+      console.error('[LiveKit] Auto-token generation failed:', err);
+      callbacks.onError?.('Could not generate LiveKit access token.');
+      return false;
+    }
   }
 
   try {
-    // Dynamic import to support graceful loading
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const LiveKit = await (import('livekit-client') as any).catch(() => null);
-
-    if (!LiveKit || !LiveKit.Room) {
-      callbacks.onError?.('livekit-client package is not installed. Please run "npm install livekit-client".');
-      return false;
-    }
-
     // Clean existing room if connected
     await disconnectLiveKit();
 
     callbacks.onStateChange?.('thinking');
 
-    const room = new LiveKit.Room({
+    const room = new Room({
       adaptiveStream: true,
       dynacast: true,
       audioCaptureDefaults: {
@@ -54,7 +132,7 @@ export async function connectLiveKit(
     activeRoom = room;
 
     // Room Event Listeners
-    room.on(LiveKit.RoomEvent.Connected, async () => {
+    room.on(RoomEvent.Connected, async () => {
       callbacks.onStateChange?.('listening');
       callbacks.onTranscript?.('Aria', 'Connected to LiveKit Voice Agent.');
 
@@ -66,13 +144,13 @@ export async function connectLiveKit(
       }
     });
 
-    room.on(LiveKit.RoomEvent.Disconnected, () => {
+    room.on(RoomEvent.Disconnected, () => {
       callbacks.onStateChange?.('idle');
       cleanupAudio();
     });
 
-    room.on(LiveKit.RoomEvent.TrackSubscribed, (track: any, _publication: any, _participant: any) => {
-      if (track.kind === LiveKit.Track.Kind.Audio) {
+    room.on(RoomEvent.TrackSubscribed, (track: any, _publication: any, _participant: any) => {
+      if (track.kind === Track.Kind.Audio) {
         // Attach audio element to hear agent voice
         const audioElement = track.attach();
         audioElement.setAttribute('autoplay', 'true');
@@ -93,15 +171,15 @@ export async function connectLiveKit(
       }
     });
 
-    room.on(LiveKit.RoomEvent.TrackUnsubscribed, (track: any) => {
-      if (track.kind === LiveKit.Track.Kind.Audio) {
+    room.on(RoomEvent.TrackUnsubscribed, (track: any) => {
+      if (track.kind === Track.Kind.Audio) {
         track.detach();
         callbacks.onStateChange?.('listening');
       }
     });
 
     // Handle transcription / data messages
-    room.on(LiveKit.RoomEvent.DataReceived, (payload: Uint8Array, participant: any) => {
+    room.on(RoomEvent.DataReceived, (payload: Uint8Array, participant: any) => {
       try {
         const str = new TextDecoder().decode(payload);
         const data = JSON.parse(str);
@@ -117,7 +195,7 @@ export async function connectLiveKit(
     });
 
     // Connect to LiveKit Room
-    await room.connect(url.trim(), token.trim());
+    await room.connect(targetUrl, targetToken);
     return true;
   } catch (err: any) {
     console.error('[LiveKit] Connection Error:', err);
@@ -162,7 +240,7 @@ export async function sendLiveKitTextMessage(text: string): Promise<boolean> {
  * Check if LiveKit is currently connected
  */
 export function isLiveKitConnected(): boolean {
-  return activeRoom && activeRoom.state === 'connected';
+  return activeRoom !== null && activeRoom.state === 'connected';
 }
 
 function setupAudioAnalyser(mediaElem: HTMLMediaElement, onVolume: (vol: number) => void) {
