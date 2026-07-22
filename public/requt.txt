@@ -1,4 +1,0 @@
-livekit-agents
-livekit-agents[google]
-livekit-plugins-noise-cancellation
-python-dotenv
