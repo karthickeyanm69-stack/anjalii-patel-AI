@@ -67,16 +67,8 @@ function HomeComponent() {
       return;
     }
 
-    const url = localStorage.getItem('livekit_url') || '';
-    const token = localStorage.getItem('livekit_token') || '';
-
-    if (!url || !token) {
-      addMessage(
-        'Aria',
-        'LiveKit credentials missing. Please tap the ⚙ settings icon and enter your LiveKit Server URL and Token.'
-      );
-      return;
-    }
+    const url = localStorage.getItem('livekit_url') || undefined;
+    const token = localStorage.getItem('livekit_token') || undefined;
 
     setIsListening(true);
     setVoiceState('thinking');
