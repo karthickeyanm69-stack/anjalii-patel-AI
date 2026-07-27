@@ -1,5 +1,5 @@
 import { createRoute } from '@tanstack/react-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Route as rootRoute, VoiceContext } from './__root';
 import { Sidebar, type NavTab } from '../components/Sidebar';
 import { AvatarOrb } from '../components/AvatarOrb';
@@ -10,12 +10,20 @@ import { MemoryView } from '../components/MemoryView';
 import { DocumentsView } from '../components/DocumentsView';
 import { AnalyticsView } from '../components/AnalyticsView';
 import type { Message } from '../components/TranscriptPanel';
+import { Volume2, Mic } from 'lucide-react';
 import {
   connectLiveKit,
   disconnectLiveKit,
   sendLiveKitTextMessage,
   isLiveKitConnected,
 } from '../services/livekit';
+import {
+  startSpeechRecognition,
+  stopSpeechRecognition,
+  speakText,
+  isWebSpeechSupported,
+} from '../services/speech';
+import { callGeminiAPI, localFallbackResponse } from '../services/gemini';
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
@@ -33,101 +41,207 @@ function HomeComponent() {
     {
       id: 'init',
       who: 'Aria',
-      text: 'Anti-Gravity OS online with LiveKit Voice Engine. Tap the orb or mic to connect.',
+      text: 'Anjalii AI Voice Assistant active. Tap the orb or microphone to start talking.',
     },
   ]);
 
   const [isListening, setIsListening] = useState(false);
   const [audioVolume, setAudioVolume] = useState(0);
+  const [modeLabel, setModeLabel] = useState<string>('READY · TAP ORB OR MIC TO TALK');
+
+  // ─── Stable refs so callbacks never capture stale values ─────────
+  const isActiveRef = useRef(false);          // true while mic session is ON
+  const isSpeakingRef = useRef(false);        // true while TTS is playing
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingTextRef = useRef('');
+  const setVoiceStateRef = useRef(setVoiceState);
+  setVoiceStateRef.current = setVoiceState;
 
   const getGreeting = () => {
     const h = new Date().getHours();
     return h < 12 ? 'Good morning, Karthik' : h < 18 ? 'Good afternoon, Karthik' : 'Good evening, Karthik';
   };
 
-  // ─── Helper to add message ─────────────────────────────────────────
   const addMessage = useCallback((who: 'You' | 'Aria', text: string) => {
     setMessages((prev) => [
       ...prev,
-      {
-        id: `${who}-${Date.now()}-${Math.random()}`,
-        who,
-        text,
-      },
+      { id: `${who}-${Date.now()}-${Math.random()}`, who, text },
     ]);
   }, []);
 
-  // ─── Toggle LiveKit Connection ────────────────────────────────────
+  // ─── Gemini API key (from .env VITE_ prefix) ──────────────────────
+  const geminiKey = import.meta.env.VITE_GOOGLE_API_KEY || import.meta.env.VITE_GEMINI_API_KEY || '';
+
+  // ─── Start listening loop (safe to call anytime) ──────────────────
+  const startListeningLoop = useCallback(() => {
+    if (!isWebSpeechSupported()) return;
+    if (isSpeakingRef.current) return;   // don't listen while speaking
+    if (!isActiveRef.current) return;    // don't listen if session stopped
+
+    stopSpeechRecognition(); // kill any existing instance first
+
+    startSpeechRecognition({
+      onStart: () => {
+        setVoiceStateRef.current('listening');
+        setModeLabel('● LISTENING TO YOUR VOICE...');
+      },
+
+      onResult: (transcript, isFinal) => {
+        if (!transcript.trim() || !isActiveRef.current) return;
+
+        setAudioVolume(Math.floor(Math.random() * 50) + 30);
+        pendingTextRef.current = transcript.trim();
+
+        if (debounceTimerRef.current) {
+          clearTimeout(debounceTimerRef.current);
+        }
+
+        const handleFinal = (text: string) => {
+          if (!text.trim() || !isActiveRef.current) return;
+          pendingTextRef.current = '';
+          processAndRespond(text);
+        };
+
+        if (isFinal) {
+          handleFinal(pendingTextRef.current);
+        } else {
+          // Fallback: fire after 1.5s of silence if isFinal never comes
+          debounceTimerRef.current = window.setTimeout(() => {
+            const queued = pendingTextRef.current;
+            if (queued) handleFinal(queued);
+          }, 1500);
+        }
+      },
+
+      onError: (err) => {
+        console.warn('[Speech] Error:', err);
+        // Restart on common transient errors
+        if (err === 'no-speech' || err === 'audio-capture') {
+          if (isActiveRef.current) {
+            setTimeout(() => startListeningLoop(), 400);
+          }
+        }
+      },
+
+      onEnd: () => {
+        // Chrome stops automatically — restart unless session ended
+        if (isActiveRef.current && !isSpeakingRef.current) {
+          setTimeout(() => startListeningLoop(), 200);
+        }
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ─── Process user text → generate reply → speak it ───────────────
+  const processAndRespond = useCallback((userText: string) => {
+    if (!userText.trim()) return;
+
+    // Stop recognition while thinking/speaking
+    stopSpeechRecognition();
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    addMessage('You', userText);
+    setVoiceStateRef.current('thinking');
+    setModeLabel('THINKING & PROCESSING...');
+
+    if (isLiveKitConnected()) {
+      sendLiveKitTextMessage(userText);
+    }
+
+    const respondWithText = (aiReply: string) => {
+      addMessage('Aria', aiReply);
+      setVoiceStateRef.current('speaking');
+      setModeLabel('● ANJALII AI SPEAKING...');
+      isSpeakingRef.current = true;
+
+      speakText(aiReply, () => {
+        isSpeakingRef.current = false;
+        if (isActiveRef.current) {
+          setVoiceStateRef.current('listening');
+          setModeLabel('● LISTENING TO YOUR VOICE...');
+          // Restart mic after a short pause
+          setTimeout(() => startListeningLoop(), 300);
+        } else {
+          setVoiceStateRef.current('idle');
+          setModeLabel('READY · TAP ORB OR MIC TO TALK');
+        }
+      });
+    };
+
+    // Try real Gemini API first, fall back to local keywords
+    if (geminiKey) {
+      callGeminiAPI(userText, geminiKey)
+        .then(respondWithText)
+        .catch(() => respondWithText(localFallbackResponse(userText)));
+    } else {
+      setTimeout(() => respondWithText(localFallbackResponse(userText)), 400);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addMessage, startListeningLoop, geminiKey]);
+
+  // ─── Toggle voice session ON / OFF ───────────────────────────────
   const handleMicToggle = useCallback(async () => {
-    if (isLiveKitConnected() || isListening) {
+    if (isActiveRef.current) {
+      // ── STOP ──
+      isActiveRef.current = false;
+      isSpeakingRef.current = false;
+      stopSpeechRecognition();
+      window.speechSynthesis?.cancel();
       await disconnectLiveKit();
       setIsListening(false);
-      setVoiceState('idle');
+      setVoiceStateRef.current('idle');
       setAudioVolume(0);
+      setModeLabel('READY · TAP ORB OR MIC TO TALK');
       return;
     }
 
+    // ── START ──
+    isActiveRef.current = true;
+    setIsListening(true);
+    setVoiceStateRef.current('thinking');
+    setModeLabel('INITIALIZING ANJALII VOICE ENGINE...');
+
+    // Start browser mic immediately — no await to avoid timing issues
+    setTimeout(() => startListeningLoop(), 100);
+
+    // Connect to LiveKit in background (optional)
     const url = localStorage.getItem('livekit_url') || undefined;
     const token = localStorage.getItem('livekit_token') || undefined;
-
-    setIsListening(true);
-    setVoiceState('thinking');
-
-    const success = await connectLiveKit(url, token, {
+    connectLiveKit(url, token, {
       onStateChange: (state) => {
-        setVoiceState(state);
-        if (state === 'idle') {
-          setIsListening(false);
-        } else {
-          setIsListening(true);
+        if (state === 'speaking') {
+          setVoiceStateRef.current('speaking');
+          setModeLabel('● ANJALII AI SPEAKING...');
         }
       },
-      onTranscript: (who, text) => {
-        addMessage(who, text);
-      },
-      onAudioVolume: (vol) => {
-        setAudioVolume(vol);
-      },
-      onError: (err) => {
-        addMessage('Aria', err);
-        setIsListening(false);
-        setVoiceState('idle');
-      },
+      onTranscript: (who, text) => addMessage(who, text),
+      onAudioVolume: (vol) => setAudioVolume(vol),
     });
+  }, [startListeningLoop, addMessage]);
 
-    if (!success) {
-      setIsListening(false);
-      setVoiceState('idle');
-    }
-  }, [isListening, setVoiceState, addMessage]);
+  // ─── Text input from VoiceBar ─────────────────────────────────────
+  const handleUserQuery = useCallback((text: string) => {
+    processAndRespond(text);
+  }, [processAndRespond]);
 
-  // ─── Handle Text Input (Data Channel to LiveKit) ────────────────────
-  const handleUserQuery = useCallback(
-    async (text: string) => {
-      addMessage('You', text);
-
-      if (isLiveKitConnected()) {
-        await sendLiveKitTextMessage(text);
-      } else {
-        addMessage(
-          'Aria',
-          'Not connected to LiveKit room. Please tap the mic or orb to connect to your LiveKit Agent.'
-        );
-      }
-    },
-    [addMessage]
-  );
-
-  // Disconnect LiveKit on component unmount
+  // ─── Cleanup on unmount ───────────────────────────────────────────
   useEffect(() => {
     return () => {
+      isActiveRef.current = false;
+      stopSpeechRecognition();
       disconnectLiveKit();
     };
   }, []);
 
+  const latestMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+
   return (
     <div style={{ flex: 1, display: 'flex', width: '100%', height: '100%', overflow: 'hidden' }}>
-      {/* 60px Floating Apple Vision Pro Style Dock */}
+      {/* 60px Floating Dock */}
       <Sidebar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -138,98 +252,154 @@ function HomeComponent() {
       />
 
       {/* Main Center Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
-        {/* Tab Views */}
-        {activeTab === 'home' && (
-          <div
-            style={{
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              position: 'relative',
-              paddingBottom: 70,
-            }}
-          >
-            {/* Greeting Header */}
-            <div style={{ textAlign: 'center', marginBottom: 10 }}>
-              <div style={{ fontSize: 11, color: 'var(--ink-dim)', letterSpacing: 2, textTransform: 'uppercase' }}>
-                SYSTEM STATUS · LIVEKIT VOICE AGENT
-              </div>
-              <h1 style={{ fontSize: 20, fontWeight: 600, color: '#ffffff', marginTop: 4 }}>
-                {getGreeting()}
-              </h1>
-            </div>
-
-            {/* Masterpiece Living Liquid Energy Creature Avatar Orb */}
-            <AvatarOrb
-              state={voiceState}
-              audioVolume={audioVolume}
-              onToggleListen={handleMicToggle}
-            />
-
-            {/* State Label Indicator */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+          {activeTab === 'home' && (
             <div
               style={{
-                fontSize: 12,
-                letterSpacing: 3,
-                textTransform: 'uppercase',
-                marginTop: 18,
-                fontWeight: 600,
-                color:
-                  voiceState === 'listening'
-                    ? '#ff006e'
-                    : voiceState === 'thinking'
-                    ? '#a855f7'
-                    : voiceState === 'speaking'
-                    ? '#00ffcc'
-                    : '#00d4ff',
-                textShadow: '0 0 15px currentColor',
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px 20px',
+                gap: 14,
+                minHeight: '100%',
               }}
             >
-              {voiceState === 'listening'
-                ? '● LIVEKIT CONNECTED · LISTENING'
-                : voiceState === 'thinking'
-                ? 'CONNECTING TO LIVEKIT...'
-                : voiceState === 'speaking'
-                ? 'AGENT SPEAKING...'
-                : 'READY · TAP ORB TO CONNECT LIVEKIT'}
-            </div>
-          </div>
-        )}
+              {/* Greeting */}
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--ink-dim)', letterSpacing: 2.5, textTransform: 'uppercase' }}>
+                  ANJALII AI VOICE SYSTEM
+                </div>
+                <h1 style={{ fontSize: 22, fontWeight: 700, color: '#ffffff', marginTop: 2 }}>
+                  {getGreeting()}
+                </h1>
+              </div>
 
-        {activeTab === 'chat' && <ChatView messages={messages} />}
-        {activeTab === 'voice' && (
-          <div
-            style={{
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <AvatarOrb state={voiceState} audioVolume={audioVolume} onToggleListen={handleMicToggle} />
-            <div style={{ fontSize: 13, color: '#00d4ff', marginTop: 14, letterSpacing: 2 }}>
-              LIVEKIT VOICE MODE ACTIVE
-            </div>
-          </div>
-        )}
-        {activeTab === 'memory' && <MemoryView />}
-        {activeTab === 'docs' && <DocumentsView />}
-        {activeTab === 'analytics' && <AnalyticsView />}
+              {/* Avatar Orb */}
+              <AvatarOrb
+                state={voiceState}
+                audioVolume={audioVolume}
+                onToggleListen={handleMicToggle}
+              />
 
-        {/* ChatGPT Voice Mode Capsule Command Bar */}
-        <VoiceBar
-          isListening={isListening}
-          audioVolume={audioVolume}
-          onToggleListen={handleMicToggle}
-          onSubmitText={(text) => handleUserQuery(text)}
-        />
+              {/* Status Label */}
+              <div
+                style={{
+                  fontSize: 11.5,
+                  letterSpacing: 2,
+                  textTransform: 'uppercase',
+                  fontWeight: 700,
+                  color:
+                    voiceState === 'listening'
+                      ? '#ff006e'
+                      : voiceState === 'thinking'
+                        ? '#a855f7'
+                        : voiceState === 'speaking'
+                          ? '#00ffcc'
+                          : '#00d4ff',
+                  textShadow: '0 0 15px currentColor',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                {voiceState === 'listening' && <Mic size={15} className="animate-pulse" />}
+                {voiceState === 'speaking' && <Volume2 size={15} className="animate-pulse" />}
+                {modeLabel}
+              </div>
+
+              {/* Latest Message Box */}
+              {latestMessage && (
+                <div
+                  style={{
+                    padding: '10px 18px',
+                    borderRadius: 14,
+                    background: 'rgba(5, 14, 24, 0.75)',
+                    border: '1px solid rgba(0, 212, 255, 0.25)',
+                    backdropFilter: 'blur(20px)',
+                    maxWidth: '520px',
+                    width: '90%',
+                    textAlign: 'center',
+                    boxShadow: '0 8px 30px rgba(0, 0, 0, 0.6)',
+                    animation: 'ag-slide-up 0.3s ease forwards',
+                  }}
+                >
+                  <div style={{ fontSize: 9.5, color: 'var(--ink-dim)', letterSpacing: 2, textTransform: 'uppercase', marginBottom: 3 }}>
+                    {latestMessage.who === 'You' ? '💬 YOU SPOKE' : '🔊 ANJALII RESPONDED'}
+                  </div>
+                  <div style={{ fontSize: 13, color: '#ffffff', lineHeight: 1.45, fontWeight: 500 }}>
+                    "{latestMessage.text}"
+                  </div>
+                </div>
+              )}
+
+              {/* Legend */}
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 14,
+                  fontSize: 10.5,
+                  color: 'var(--ink-dim)',
+                  background: 'rgba(255, 255, 255, 0.025)',
+                  padding: '5px 14px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#ff006e', display: 'inline-block' }} />
+                  Red = Listening
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#a855f7', display: 'inline-block' }} />
+                  Purple = Thinking
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#00ffcc', display: 'inline-block' }} />
+                  Green = Speaking
+                </span>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'chat' && <ChatView messages={messages} />}
+          {activeTab === 'voice' && (
+            <div
+              style={{
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '24px 20px',
+              }}
+            >
+              <AvatarOrb state={voiceState} audioVolume={audioVolume} onToggleListen={handleMicToggle} />
+              <div style={{ fontSize: 13, color: '#00d4ff', marginTop: 14, letterSpacing: 2, fontWeight: 700 }}>
+                {modeLabel}
+              </div>
+            </div>
+          )}
+          {activeTab === 'memory' && <MemoryView />}
+          {activeTab === 'docs' && <DocumentsView />}
+          {activeTab === 'analytics' && <AnalyticsView />}
+        </div>
+
+        {/* Footer Command Bar */}
+        <div style={{ padding: '12px 24px 20px 24px', flexShrink: 0, zIndex: 25, display: 'flex', justifyContent: 'center', width: '100%' }}>
+          <VoiceBar
+            isListening={isListening}
+            voiceState={voiceState}
+            audioVolume={audioVolume}
+            onToggleListen={handleMicToggle}
+            onSubmitText={(text) => handleUserQuery(text)}
+          />
+        </div>
       </div>
 
-      {/* 270px Floating Holographic Widget Panel */}
+      {/* Right Panel */}
       <RightPanel />
     </div>
   );

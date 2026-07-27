@@ -1,4 +1,5 @@
 livekit-agents
 livekit-plugins-google
 livekit-plugins-noise-cancellation
+livekit-plugins-silero
 python-dotenv

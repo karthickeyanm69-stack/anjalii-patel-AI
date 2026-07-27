@@ -13,6 +13,7 @@ export interface LiveKitCallbacks {
 let activeRoom: any = null;
 let audioCtx: AudioContext | null = null;
 let animFrame: number | null = null;
+let micStreamSource: MediaStreamAudioSourceNode | null = null;
 
 function base64UrlEncode(buffer: ArrayBuffer | Uint8Array | string): string {
   let bytes: Uint8Array;
@@ -59,8 +60,11 @@ export async function generateLiveKitToken(
     video: {
       room: roomName,
       roomJoin: true,
+      roomCreate: true,
+      roomAdmin: true,
       canPublish: true,
       canSubscribe: true,
+      canPublishData: true,
     },
   };
 
@@ -88,7 +92,7 @@ export async function generateLiveKitToken(
 }
 
 /**
- * Connect to a LiveKit Room using Server URL and Access Token (with auto token generation)
+ * Connect to a LiveKit Room using Server URL and Access Token
  */
 export async function connectLiveKit(
   url?: string,
@@ -136,11 +140,24 @@ export async function connectLiveKit(
       callbacks.onStateChange?.('listening');
       callbacks.onTranscript?.('Aria', 'Connected to LiveKit Voice Agent.');
 
-      // Enable local microphone
+      // Enable local microphone & monitor local mic audio level
       try {
         await room.localParticipant.setMicrophoneEnabled(true);
-      } catch (err) {
+        // Monitor local microphone stream volume for user speech feedback
+        const trackPubs = Array.from(room.localParticipant.audioTrackPublications.values()) as any[];
+        for (const pub of trackPubs) {
+          if (pub?.track?.mediaStream) {
+            setupStreamAudioAnalyser(pub.track.mediaStream, (vol) => {
+              callbacks.onAudioVolume?.(vol);
+            });
+            break;
+          }
+        }
+      } catch (err: any) {
         console.warn('[LiveKit] Mic enable warning:', err);
+        callbacks.onError?.(
+          `Microphone Error: ${err?.message || 'Could not enable mic. Please allow microphone access in browser.'}`
+        );
       }
     });
 
@@ -149,25 +166,20 @@ export async function connectLiveKit(
       cleanupAudio();
     });
 
-    room.on(RoomEvent.TrackSubscribed, (track: any, _publication: any, _participant: any) => {
+    // Subscribed to Agent Audio Track -> Attach and play directly via browser
+    room.on(RoomEvent.TrackSubscribed, (track: any) => {
       if (track.kind === Track.Kind.Audio) {
-        // Attach audio element to hear agent voice
-        const audioElement = track.attach();
-        audioElement.setAttribute('autoplay', 'true');
-
         callbacks.onStateChange?.('speaking');
 
-        // Setup audio volume meter for agent track
-        try {
-          setupAudioAnalyser(audioElement, (vol) => {
-            callbacks.onAudioVolume?.(vol);
-            if (vol > 8) {
-              callbacks.onStateChange?.('speaking');
-            }
-          });
-        } catch {
-          // Analyzer fallback
-        }
+        // Attach audio element directly to DOM for crisp, un-muted playback
+        const audioElement = track.attach();
+        audioElement.autoplay = true;
+        audioElement.style.display = 'none';
+        document.body.appendChild(audioElement);
+
+        audioElement.play().catch((err: any) => {
+          console.warn('[LiveKit] Audio element autoplay warning:', err);
+        });
       }
     });
 
@@ -178,7 +190,7 @@ export async function connectLiveKit(
       }
     });
 
-    // Handle transcription / data messages
+    // Handle transcription / data messages from agent
     room.on(RoomEvent.DataReceived, (payload: Uint8Array, participant: any) => {
       try {
         const str = new TextDecoder().decode(payload);
@@ -188,7 +200,6 @@ export async function connectLiveKit(
           callbacks.onTranscript?.(who, data.text || str);
         }
       } catch {
-        // Plain text message
         const text = new TextDecoder().decode(payload);
         callbacks.onTranscript?.('Aria', text);
       }
@@ -243,16 +254,18 @@ export function isLiveKitConnected(): boolean {
   return activeRoom !== null && activeRoom.state === 'connected';
 }
 
-function setupAudioAnalyser(mediaElem: HTMLMediaElement, onVolume: (vol: number) => void) {
+function setupStreamAudioAnalyser(stream: MediaStream, onVolume: (vol: number) => void) {
   cleanupAudio();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
   audioCtx = new AudioCtx();
-  const source = audioCtx.createMediaElementSource(mediaElem);
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  micStreamSource = audioCtx.createMediaStreamSource(stream);
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 256;
-  source.connect(analyser);
-  analyser.connect(audioCtx.destination);
+  micStreamSource.connect(analyser);
 
   const dataArray = new Uint8Array(analyser.frequencyBinCount);
   const check = () => {
@@ -271,6 +284,10 @@ function cleanupAudio() {
   if (animFrame) {
     cancelAnimationFrame(animFrame);
     animFrame = null;
+  }
+  if (micStreamSource) {
+    try { micStreamSource.disconnect(); } catch {}
+    micStreamSource = null;
   }
   if (audioCtx) {
     audioCtx.close().catch(() => {});
