@@ -1,0 +1,23 @@
+===================================================
+ANJALII AI - START COMMANDS (COPY & PASTE)
+===================================================
+
+1. WEB FRONTEND UI (Terminal 1)
+---------------------------------------------------
+npm run dev
+
+
+2. RAG BACKEND SERVER (Terminal 2 - Port 8000)
+---------------------------------------------------
+.\venv\Scripts\Activate.ps1
+uvicorn rag.app:app --reload --port 8000
+
+
+3. LIVEKIT VOICE AGENT WORKER (Terminal 3)
+---------------------------------------------------
+.\venv\Scripts\Activate.ps1
+python agent.py dev
+
+===================================================
+Or run in PowerShell: .\run_commands\start_all.ps1
+===================================================

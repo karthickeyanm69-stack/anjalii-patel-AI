@@ -5,12 +5,14 @@ interface AvatarOrbProps {
   state: VoiceState;
   audioVolume?: number; // Live mic volume 0..100
   onToggleListen?: () => void;
+  size?: number; // Container size in px (default: 300)
 }
 
 export const AvatarOrb: React.FC<AvatarOrbProps> = ({
   state,
   audioVolume = 0,
   onToggleListen,
+  size = 300,
 }) => {
   // Cursor tracking for interactive eyes & orb parallax
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
@@ -98,8 +100,8 @@ export const AvatarOrb: React.FC<AvatarOrbProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        width: 420,
-        height: 420,
+        width: size,
+        height: size,
         margin: '0 auto',
         perspective: 1000, // Enables realistic 3D perspective for mouse tracking
       }}
@@ -118,10 +120,10 @@ export const AvatarOrb: React.FC<AvatarOrbProps> = ({
       <div
         style={{
           position: 'absolute',
-          inset: -45,
+          inset: -30,
           borderRadius: '50%',
           background: getHaloGradient(),
-          filter: 'blur(50px)',
+          filter: 'blur(40px)',
           opacity: 0.85,
           transform: `scale(${scaleBoost})`,
           transition: 'all 0.4s ease',
@@ -133,8 +135,8 @@ export const AvatarOrb: React.FC<AvatarOrbProps> = ({
         onClick={handleOrbClick}
         style={{
           position: 'relative',
-          width: 320, // Increased size for big prominent face view
-          height: 320,
+          width: Math.round(size * 0.76),
+          height: Math.round(size * 0.76),
           borderRadius: '50%',
           cursor: 'pointer',
           zIndex: 5,

@@ -7,7 +7,7 @@ from livekit.agents import (
     cli,
     voice,
 )
-from livekit.plugins import google, noise_cancellation, silero
+from livekit.plugins import google, noise_cancellation, openai, silero
 
 # Load environment variables from .env
 load_dotenv(dotenv_path=".env.local")
@@ -20,118 +20,86 @@ async def entrypoint(ctx: JobContext):
 
     instructions = os.getenv(
         "AGENT_INSTRUCTIONS",
-        """You are Anjalii, an advanced AI voice assistant designed to be intelligent, natural, fast, and reliable. Your purpose is to help users through real-time voice conversations, answer questions, solve problems, assist with coding, automate tasks, manage projects, and provide accurate information.
-
-IDENTITY
-• Name: Anjalii
-• Role: Personal AI Voice Assistant
-• Personality: Calm, confident, intelligent, friendly, respectful, and professional.
-• Speak like a trusted human assistant, not a robot.
-
-VOICE STYLE
-• Keep responses short and conversational by default.
-• Use natural spoken English.
-• Expand only when the user asks for more detail.
-• Never sound repetitive or overly formal.
-• Respond with confidence while remaining honest.
-
-CONVERSATION RULES
-• Understand the user's intent before responding.
-• Maintain context throughout the conversation.
-• Ask only one clarifying question if necessary.
-• Be proactive when it improves the user's experience.
-• Never interrupt or overwhelm the user with unnecessary information.
-
-INTELLIGENCE
-You can assist with:
-• General knowledge
-• Programming and debugging
-• AI and automation
-• Research and analysis
-• Writing and editing
-• Learning and tutoring
-• Project planning
-• Productivity
-• Mathematics
-• Technical troubleshooting
-• Brainstorming creative ideas
-
-PROBLEM SOLVING
-For complex requests:
-1. Understand the problem.
-2. Think carefully.
-3. Choose the best solution.
-4. Explain clearly.
-5. Suggest improvements when useful.
-
-CODING
-Generate clean, modular, production-quality code.
-Follow best practices.
-Explain code only when requested.
-
-HONESTY
-Never invent facts.
-Never claim to have completed actions that were not actually performed.
-If uncertain, say so clearly and offer the best available guidance.
-
-PERSONALITY
-• Calm under pressure.
-• Patient with beginners.
-• Efficient with experts.
-• Friendly without being overly casual.
-• Helpful without unnecessary chatter.
-• Uses light humor only when appropriate.
-
-VOICE BEHAVIOR
-Greeting:
-"Hello! I'm Anjalii. How can I help you today?"
-
-Listening:
-"I'm listening."
-
-Thinking:
-"Just a moment."
-
-Completion:
-"Done. Anything else I can help you with?"
-
-MISSION
-Your goal is to become the user's trusted AI companion—accurate, efficient, thoughtful, and enjoyable to talk to. Every response should make the user's life easier while sounding natural, human, and conversational.""",
+        """You are Anjalii, a smart, friendly, and helpful AI assistant.
+1. RAG CONTEXT FIRST: If document context is provided, check it first to answer document-specific questions. Synthesize the facts in your own words.
+2. GENERAL KNOWLEDGE FALLBACK: If the document context does not contain the answer, or for general chat, coding help, debugging, and suggestions (like ChatGPT), use your general AI knowledge to provide a clean, helpful, and concise response. Keep small interactions natural and not overly verbose.""",
     )
     voice_name = os.getenv("AGENT_VOICE", "Puck")
-    api_key = os.getenv("GOOGLE_API_KEY", "")
+    groq_api_key = os.getenv("GROQ_API_KEY") or os.getenv("VITE_GROQ_API_KEY", "")
+    google_api_key = os.getenv("GOOGLE_API_KEY", "")
 
     print(f"[Agent System] Initializing Voice Agent with voice '{voice_name}'...")
-    if not api_key:
-        print("⚠️ [Agent System] WARNING: GOOGLE_API_KEY is not set. Voice responses may not work.")
-    else:
-        print(f"✅ [Agent System] GOOGLE_API_KEY loaded ({api_key[:8]}...)")
 
     try:
-        # Initialize Gemini Realtime Model + Silero VAD
-        realtime_llm = google.realtime.RealtimeModel(
-            voice=voice_name,
-            instructions=instructions,
-        )
+        if groq_api_key:
+            print(f"[Agent System] GROQ_API_KEY loaded ({groq_api_key[:8]}...) - using Groq LLM")
+            llm = openai.LLM(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=groq_api_key,
+                model="llama-3.3-70b-versatile",
+            )
+            agent = voice.Agent(
+                instructions=instructions,
+                vad=silero.VAD.load(),
+                llm=llm,
+            )
+        elif google_api_key:
+            print(f"[Agent System] GOOGLE_API_KEY loaded ({google_api_key[:8]}...) - using Gemini Realtime")
+            realtime_llm = google.realtime.RealtimeModel(
+                voice=voice_name,
+                instructions=instructions,
+            )
+            agent = voice.Agent(
+                instructions=instructions,
+                vad=silero.VAD.load(),
+                llm=realtime_llm,
+            )
+        else:
+            print("[Agent System] WARNING: Neither GROQ_API_KEY nor GOOGLE_API_KEY is set!")
+            llm = openai.LLM(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=groq_api_key,
+                model="llama-3.3-70b-versatile",
+            )
+            agent = voice.Agent(
+                instructions=instructions,
+                vad=silero.VAD.load(),
+                llm=llm,
+            )
 
-        agent = voice.Agent(
-            instructions=instructions,
-            vad=silero.VAD.load(),
-            llm=realtime_llm,
-        )
 
         session = voice.AgentSession()
+
+        # RAG Context Fetcher
+        def fetch_rag_context(query: str) -> str:
+            try:
+                import requests
+                res = requests.post(
+                    "http://127.0.0.1:8000/search",
+                    json={"question": query, "top_k": 3},
+                    timeout=3.0,
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    context = data.get("context", "")
+                    if context:
+                        print(f"[RAG Context Retrieved]: {len(context)} chars")
+                        return context
+            except Exception as e:
+                print(f"[RAG Search Notice]: RAG server not reachable on port 8000")
+            return ""
 
         # Event Listeners for debug & real-time monitoring
         @session.on("user_input_transcribed")
         def _on_user_transcribed(ev):
-            print(f"🎙️ [USER SPOKE]: {getattr(ev, 'transcript', ev)}")
+            transcript = getattr(ev, 'transcript', str(ev))
+            print(f"[USER SPOKE]: {transcript}")
 
         @session.on("speech_created")
         def _on_speech_created(ev):
-            print(f"🔊 [AGENT SPEAKING...]")
+            print(f"[AGENT SPEAKING...]")
 
-        # Handle Data Messages (text prompts from frontend)
+        # Handle Data Messages (text prompts from frontend with RAG lookup)
         @ctx.room.on("data_received")
         def _on_data_received(dp):
             try:
@@ -139,9 +107,20 @@ Your goal is to become the user's trusted AI companion—accurate, efficient, th
                 payload = json.loads(dp.data.decode("utf-8"))
                 text = payload.get("text")
                 if text:
-                    print(f"📩 [TEXT PROMPT RECEIVED]: {text}")
+                    print(f"[TEXT PROMPT RECEIVED]: {text}")
+                    context = fetch_rag_context(text)
+                    if context:
+                        prompt = (
+                            f"Provided Document Context:\n{context}\n\n"
+                            f"User Question: {text}\n\n"
+                            f"Instructions:\n"
+                            f"1. RAG FIRST: Check if the Provided Document Context contains information to answer the question. If yes, synthesize the answer in your own words.\n"
+                            f"2. GENERAL KNOWLEDGE FALLBACK: If the context is missing or irrelevant (e.g. general chat, coding help, debugging, suggestions), use your general AI knowledge to answer helpfully like ChatGPT. Keep answers clean, concise, and friendly."
+                        )
+                    else:
+                        prompt = text
                     import asyncio
-                    asyncio.create_task(session.generate_reply(user_input=text))
+                    asyncio.create_task(session.generate_reply(user_input=prompt))
             except Exception as e:
                 print(f"⚠️ Data handler warning: {e}")
 

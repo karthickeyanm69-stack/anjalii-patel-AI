@@ -1,0 +1,21 @@
+===================================================
+ANJALII AI - START COMMANDS CHEAT SHEET
+===================================================
+
+[ TERMINAL 1 ] - FRONTEND WEB APP
+---------------------------------------------------
+npm run dev
+
+
+[ TERMINAL 2 ] - RAG BACKEND SERVER (PORT 8000)
+---------------------------------------------------
+.\venv\Scripts\Activate.ps1
+uvicorn rag.app:app --reload --port 8000
+
+
+[ TERMINAL 3 ] - LIVEKIT VOICE AGENT WORKER
+---------------------------------------------------
+.\venv\Scripts\Activate.ps1
+python agent.py dev
+
+===================================================
